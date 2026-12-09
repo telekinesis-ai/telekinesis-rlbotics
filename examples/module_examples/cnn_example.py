@@ -127,7 +127,7 @@ def main():
         )
         with torch.no_grad():
             test_actions = test_policy(test_obs, stochastic=False)
-        logger.info(f"    {img_size}x{img_size}: actions shape {test_actions.shape} ✓")
+        logger.info(f"    {img_size}x{img_size}: actions shape {test_actions.shape}")
 
     # 11. Batch processing efficiency
     logger.info(f"11. Batch processing")
@@ -136,7 +136,7 @@ def main():
             batch_obs = torch.randn(batch, num_channels, img_height, img_width, device=device)
             batch_actions = policy(batch_obs, stochastic=False)
             assert batch_actions.shape == (batch, act_dim)
-        logger.info(f"    Batch sizes [1, 4, 16, 32] processed successfully ✓")
+        logger.info(f"    Batch sizes [1, 4, 16, 32] processed successfully")
 
     # 12. Model exports
     jit_policy = policy.as_jit()
@@ -153,7 +153,7 @@ def main():
 
     assert torch.allclose(orig_out, jit_out, atol=1e-5)
     assert torch.allclose(orig_out, onnx_out, atol=1e-5)
-    logger.info(f"    Export consistency verified ✓")
+    logger.info(f"    Export consistency verified")
 
     # 14. Policy gradient through CNN (without no_grad)
     obs_grad = torch.randn(batch_size, num_channels, img_height, img_width, requires_grad=True)
@@ -162,7 +162,7 @@ def main():
     loss = -log_probs_grad.mean()
     loss.backward()
     logger.info("14. Policy gradient computation")
-    logger.info(f"    Gradient flow verified through CNN: {obs_grad.grad is not None} ✓")
+    logger.info(f"    Gradient flow verified through CNN: {obs_grad.grad is not None}")
 
     logger.info("=" * 60)
     logger.info("CNN model example completed successfully!")

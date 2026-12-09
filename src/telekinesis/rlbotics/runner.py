@@ -617,6 +617,8 @@ class OnPolicyRunner:
             output_names=["action"],
             opset_version=18,
             dynamo=True,
+            # Its progress lines include emoji, which a cp1252 Windows console cannot encode
+            verbose=False,
             # Keep the weights in the file. Splitting them into a '<filename>.data' sidecar is the
             # default, and then the graph cannot be moved or loaded on its own
             external_data=False,

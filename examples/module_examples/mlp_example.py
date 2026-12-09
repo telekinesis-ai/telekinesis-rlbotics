@@ -129,7 +129,7 @@ def main():
 
     assert torch.allclose(orig_out, jit_out, atol=1e-5)
     assert torch.allclose(orig_out, onnx_out, atol=1e-5)
-    logger.info(f"    Export consistency verified ✓")
+    logger.info(f"    Export consistency verified")
 
     # 13. Policy gradient computation (without no_grad)
     obs_grad = torch.randn(batch_size, obs_dim, device=device, requires_grad=True)
@@ -138,7 +138,7 @@ def main():
     loss = -log_probs_grad.mean()
     loss.backward()
     logger.info("13. Policy gradient computed")
-    logger.info(f"    Gradient flow verified: {obs_grad.grad is not None} ✓")
+    logger.info(f"    Gradient flow verified: {obs_grad.grad is not None}")
 
     logger.info("=" * 60)
     logger.info("MLP model example completed successfully!")
