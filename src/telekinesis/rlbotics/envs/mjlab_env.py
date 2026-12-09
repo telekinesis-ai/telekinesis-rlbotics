@@ -23,6 +23,9 @@ try:
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.tasks.registry import list_tasks, load_env_cfg
 
+    # This library's own mjlab tasks, registered next to mjlab's
+    import telekinesis.rlbotics.tasks.mjlab_hard_terrain  # noqa: F401
+
     MJLAB_IMPORT_ERROR: ImportError | None = None
 except ImportError as error:  # pragma: no cover - depends on the environment
     ManagerBasedRlEnv = None
