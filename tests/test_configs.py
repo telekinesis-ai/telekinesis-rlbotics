@@ -188,6 +188,20 @@ class TestFrameworkDispatch:
         with pytest.raises(ValueError, match="Unknown env.framework 'nope'"):
             make_env({"framework": "nope", "id": "Whatever-v0", "num_envs": 1})
 
+    def test_a_sampler_is_rejected_for_gymnasium(self):
+        """Test that env.sampler on a framework that cannot use it fails instead of doing nothing."""
+        from training_example import make_env
+
+        with pytest.raises(ValueError, match="env.sampler is not supported for gymnasium"):
+            make_env(
+                {
+                    "framework": "gymnasium",
+                    "id": "Pendulum-v1",
+                    "num_envs": 1,
+                    "sampler": {"class_name": "SuccessGuidedSampler"},
+                }
+            )
+
     @pytest.mark.parametrize("framework", FRAMEWORKS)
     def test_every_configured_framework_is_dispatched(self, framework):
         """Test that no shipped configuration names a framework the example cannot build."""

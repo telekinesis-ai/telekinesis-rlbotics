@@ -14,6 +14,7 @@ from loguru import logger
 from tensordict import TensorDict
 
 from telekinesis.rlbotics.envs.base import VecEnv
+from telekinesis.rlbotics.samplers import attach_sampler
 from telekinesis.rlbotics.utils import resolve_device
 
 try:
@@ -77,6 +78,7 @@ class MjlabVecEnv(VecEnv):
         play: bool = False,
         render_mode: str | None = None,
         nconmax: int | None = None,
+        sampler: dict | None = None,
     ) -> None:
         """Create the vector environment.
 
@@ -95,10 +97,14 @@ class MjlabVecEnv(VecEnv):
                 None, which renders nothing.
             nconmax: Maximum number of contacts mjlab allocates buffers for. Defaults to None,
                 which keeps the task's own limit; raise it if a rollout raises "nconmax overflow".
+            sampler: The configuration's ``env.sampler`` block, naming the reset sampler the task
+                draws its configurations from; see :mod:`telekinesis.rlbotics.samplers`. Defaults to
+                None, which keeps the task's own reset sampling.
 
         Raises:
             ImportError: If mjlab is not installed.
-            ValueError: If the task id is not registered.
+            ValueError: If the task id is not registered, or a sampler is set for a task that does
+                not support one.
         """
         if ManagerBasedRlEnv is None:  # pragma: no cover - depends on the environment
             raise ImportError(
@@ -119,6 +125,7 @@ class MjlabVecEnv(VecEnv):
         self.num_actions = self.venv.action_manager.total_action_dim
         self.device = torch.device(self.venv.device)
         self.max_episode_length = int(self.venv.max_episode_length)
+        attach_sampler(self.venv, sampler, self.device)
         # mjlab does not reset when it is constructed, and the first rollout step needs an
         # observation, so this is where the episode starts
         self.obs = self._observations(self.venv.reset()[0])

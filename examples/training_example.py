@@ -115,7 +115,8 @@ def make_env(env_cfg: dict, render: bool = False) -> VecEnv:
     Each adapter is imported inside its own branch, so only the simulator being used has to be
     installed. Beyond the shared keys, a framework reads what belongs to it: ``clip_actions`` for
     the two manager-based simulators, whose actions are joint targets rather than a normalized
-    range, and ``headless`` for Isaac Sim.
+    range, ``sampler`` for the reset sampler a task of theirs can draw its configurations from (see
+    :mod:`telekinesis.rlbotics.samplers`), and ``headless`` for Isaac Sim.
 
     Args:
         env_cfg: The configuration's ``env`` block.
@@ -126,7 +127,8 @@ def make_env(env_cfg: dict, render: bool = False) -> VecEnv:
 
     Raises:
         ImportError: If the simulator is not installed, raised by its adapter.
-        ValueError: If ``framework`` is not one of :data:`FRAMEWORKS`.
+        ValueError: If ``framework`` is not one of :data:`FRAMEWORKS`, or ``sampler`` is set for
+            Gymnasium.
     """
     framework = env_cfg["framework"]
     shared = {
@@ -138,6 +140,10 @@ def make_env(env_cfg: dict, render: bool = False) -> VecEnv:
     if framework == "gymnasium":
         from telekinesis.rlbotics.envs.gym_env import GymnasiumVecEnv
 
+        # Gymnasium resets inside the vector env, out of reach of a sampler
+        if env_cfg.get("sampler") is not None:
+            raise ValueError("env.sampler is not supported for gymnasium, only mjlab and isaaclab.")
+
         return GymnasiumVecEnv(env_id=env_cfg["id"], **shared)
 
     if framework == "mjlab":
@@ -147,6 +153,7 @@ def make_env(env_cfg: dict, render: bool = False) -> VecEnv:
             task=env_cfg["id"],
             clip_actions=env_cfg.get("clip_actions"),
             nconmax=env_cfg.get("nconmax"),
+            sampler=env_cfg.get("sampler"),
             **shared,
         )
 
@@ -165,6 +172,7 @@ def make_env(env_cfg: dict, render: bool = False) -> VecEnv:
             task=env_cfg["id"],
             clip_actions=env_cfg.get("clip_actions"),
             headless=headless,
+            sampler=env_cfg.get("sampler"),
             **shared,
         )
 

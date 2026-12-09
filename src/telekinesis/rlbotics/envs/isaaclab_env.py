@@ -14,6 +14,7 @@ from loguru import logger
 from tensordict import TensorDict
 
 from telekinesis.rlbotics.envs.base import VecEnv
+from telekinesis.rlbotics.samplers import attach_sampler
 from telekinesis.rlbotics.utils import resolve_device
 
 # Checked by spec rather than by importing, because importing isaaclab pulls in Omniverse extensions
@@ -153,6 +154,7 @@ class IsaacLabVecEnv(VecEnv):
         clip_actions: float | None = None,
         headless: bool = True,
         render_mode: str | None = None,
+        sampler: dict | None = None,
     ) -> None:
         """Create the vector environment, launching Isaac Sim if it is not already running.
 
@@ -169,10 +171,14 @@ class IsaacLabVecEnv(VecEnv):
                 pipeline so :meth:`render` returns frames of environment 0, which is what recording
                 a video needs; this turns cameras on regardless of ``headless``. Defaults to None,
                 which renders nothing.
+            sampler: The configuration's ``env.sampler`` block, naming the reset sampler the task
+                draws its configurations from; see :mod:`telekinesis.rlbotics.samplers`. Defaults to
+                None, which keeps the task's own reset sampling.
 
         Raises:
             ImportError: If Isaac Lab is not installed.
-            ValueError: If the task id is not registered.
+            ValueError: If the task id is not registered, or a sampler is set for a task that does
+                not support one.
         """
         launch_simulator(headless=headless, enable_cameras=render_mode is not None)
         gym, parse_env_cfg = _load_isaaclab()
@@ -193,6 +199,7 @@ class IsaacLabVecEnv(VecEnv):
         self.num_actions = self._action_dim(gym)
         self.device = torch.device(self.unwrapped.device)
         self.max_episode_length = int(self.unwrapped.max_episode_length)
+        attach_sampler(self.unwrapped, sampler, self.device)
         # Isaac Lab does not reset when the task is constructed, and the first rollout step needs an
         # observation, so this is where the episode starts
         self.obs = self._observations(self.venv.reset()[0])
