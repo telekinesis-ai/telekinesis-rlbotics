@@ -308,6 +308,12 @@ class MjlabVecEnv(VecEnv):
         return self.venv.render()
 
     @property
+    def control_rate_hz(self) -> float:
+        """Return how many times a second the task steps: one over mjlab's ``step_dt``, which is the
+        physics timestep times the decimation."""
+        return 1.0 / float(self.venv.step_dt)
+
+    @property
     def render_fps(self) -> float:
         """Return the simulation's step rate, for timing a recorded video."""
         return self.venv.metadata.get("render_fps", 30.0)

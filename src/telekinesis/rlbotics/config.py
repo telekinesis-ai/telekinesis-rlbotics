@@ -16,17 +16,24 @@ Attributes:
     STD_TYPES: Valid standard deviation parameterizations.
     TORCH_COMPILE_MODES: Valid :func:`torch.compile` modes, excluding the CUDA-graph ones.
     RESUME_CHOICES: Which checkpoint a resume starts from, the most recent or the best scoring.
+    POLICY_NAME: Pattern a published policy's name has to match.
+    POLICY_VERSION: Pattern a published policy's version has to match.
+
+The policy manifest, which describes a trained policy rather than a training run, is defined here too
+(:class:`PolicyManifest`), so every dataclass of the library lives in one place.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, ClassVar
 
-# Activations resolved by rlbotics.models._resolve_activation(), kept here as a literal set so that
+# Activations resolved by rlbotics.models.MLP.resolve_activation(), kept here as a literal set so that
 # importing
 # configs does not pull in torch.
 ACTIVATIONS = frozenset(
@@ -63,150 +70,88 @@ TORCH_COMPILE_MODES = frozenset({"default", "max-autotune-no-cudagraphs"})
 
 RESUME_CHOICES = frozenset({"last", "best"})
 
+POLICY_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
-def _to_plain(value: Any) -> Any:
-    """Recursively convert configs, and containers of configs, into plain Python objects.
-
-    Args:
-        value: Value to convert.
-
-    Returns:
-        The value with all nested configs replaced by dictionaries.
-    """
-    if isinstance(value, BaseConfig):
-        return value.to_dict()
-    if isinstance(value, dict):
-        return {key: _to_plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return type(value)(_to_plain(item) for item in value)
-    return value
-
-
-def _check_positive(name: str, value: Any) -> None:
-    """Check that a value is strictly positive.
-
-    Args:
-        name: Field name, used in the error message.
-        value: Value to check.
-
-    Raises:
-        ValueError: If the value is not strictly positive.
-    """
-    if value <= 0:
-        raise ValueError(f"'{name}' must be positive, got {value}.")
-
-
-def _check_choice(name: str, value: Any, choices: frozenset[str]) -> None:
-    """Check that a value is one of the allowed choices.
-
-    Args:
-        name: Field name, used in the error message.
-        value: Value to check.
-        choices: Allowed values.
-
-    Raises:
-        ValueError: If the value is not in ``choices``.
-    """
-    if value not in choices:
-        raise ValueError(f"'{name}' must be one of {sorted(choices)}, got {value!r}.")
-
-
-def _check_unit_interval(name: str, value: float) -> None:
-    """Check that a value lies within ``[0, 1]``.
-
-    Args:
-        name: Field name, used in the error message.
-        value: Value to check.
-
-    Raises:
-        ValueError: If the value is outside ``[0, 1]``.
-    """
-    if not 0.0 <= value <= 1.0:
-        raise ValueError(f"'{name}' must be in [0, 1], got {value}.")
-
-
-def _subclasses_one_of(cls: Any, names: Iterable[str]) -> str | None:
-    """Return the first of ``names`` that ``cls`` is, or derives from, or None if none is.
-
-    Matched by class name rather than by identity, so this module need not import the classes
-    (models and algorithms pull in torch, which importing a config should not).
-    """
-    names = set(names)
-    for base in getattr(cls, "__mro__", ()):
-        if base.__name__ in names:
-            return base.__name__
-    return None
-
-
-def _model_config_class(class_name: str | Callable) -> type[ModelConfig]:
-    """Return the config class for the model ``class_name`` names. There is no fallback.
-
-    A registered name (``"SimBaModel"``) selects its config directly. A class, or an import path to
-    one (``"my_pkg.models:MyModel"``), selects the config of the registered model it derives from,
-    so a custom :class:`~telekinesis.rlbotics.models.SimBaModel` subclass is configured as SimBa.
-    Anything else is an error rather than a guess: a model read into the wrong config loses its
-    settings without saying so, and the run trains something other than what was written.
-
-    Args:
-        class_name: The model config's ``class_name``.
-
-    Returns:
-        The config class.
-
-    Raises:
-        ValueError: If ``class_name`` cannot be resolved to a class, or the class derives from none
-            of the registered models.
-    """
-    by_model = {name: cls for cls in MODEL_CONFIGS for name in cls.expected_class_names}
-    if isinstance(class_name, str) and class_name in by_model:
-        return by_model[class_name]
-
-    # Imported here, not at the top: utils pulls in torch, and only a custom model needs it
-    from telekinesis.rlbotics.utils import resolve_callable
-
-    try:
-        model_class = resolve_callable(class_name)
-    except (ImportError, AttributeError, TypeError) as error:
-        raise ValueError(
-            f"Model class_name {class_name!r} is not one of {list(by_model)}, and not an import "
-            f"path to a model class ('module.path:ClassName'): {error}"
-        ) from error
-
-    base = _subclasses_one_of(model_class, by_model)
-    if base is None:
-        raise ValueError(
-            f"Model class {model_class!r} derives from none of {list(by_model)}, so there is no "
-            "config to read its settings into. Subclass one of them."
-        )
-    return by_model[base]
-
-
-def _model_config_from_dict(cfg: dict[str, Any]) -> ModelConfig:
-    """Build the model config for the ``class_name`` in the given dictionary.
-
-    Args:
-        cfg: Model configuration dictionary. ``class_name`` defaults to ``"MLPModel"``.
-
-    Returns:
-        The config :func:`_model_config_class` selects, read from the dictionary.
-
-    Raises:
-        ValueError: If ``class_name`` names no known model, or the dictionary configures a CNN
-            encoder for a model that is not a CNN.
-    """
-    class_name = cfg.get("class_name", "MLPModel")
-    config_cls = _model_config_class(class_name)
-    if "cnn_cfg" in cfg and config_cls is not CNNConfig:
-        raise ValueError(
-            f"'cnn_cfg' configures a CNN encoder, but class_name {class_name!r} is not a CNN "
-            "model. Set class_name to CNNModel, or remove cnn_cfg."
-        )
-    return config_cls.from_dict(cfg)
+POLICY_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 @dataclass
 class BaseConfig:
     """Base class providing dictionary conversion and unknown-key detection for all configs."""
+
+    @staticmethod
+    def _to_plain(value: Any) -> Any:
+        """Recursively convert configs, and containers of configs, into plain Python objects.
+
+        Args:
+            value: Value to convert.
+
+        Returns:
+            The value with all nested configs replaced by dictionaries.
+        """
+        if isinstance(value, BaseConfig):
+            return value.to_dict()
+        if isinstance(value, dict):
+            return {key: BaseConfig._to_plain(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return type(value)(BaseConfig._to_plain(item) for item in value)
+        return value
+
+    @staticmethod
+    def check_positive(name: str, value: Any) -> None:
+        """Check that a value is strictly positive.
+
+        Args:
+            name: Field name, used in the error message.
+            value: Value to check.
+
+        Raises:
+            ValueError: If the value is not strictly positive.
+        """
+        if value <= 0:
+            raise ValueError(f"'{name}' must be positive, got {value}.")
+
+    @staticmethod
+    def check_choice(name: str, value: Any, choices: frozenset[str]) -> None:
+        """Check that a value is one of the allowed choices.
+
+        Args:
+            name: Field name, used in the error message.
+            value: Value to check.
+            choices: Allowed values.
+
+        Raises:
+            ValueError: If the value is not in ``choices``.
+        """
+        if value not in choices:
+            raise ValueError(f"'{name}' must be one of {sorted(choices)}, got {value!r}.")
+
+    @staticmethod
+    def check_unit_interval(name: str, value: float) -> None:
+        """Check that a value lies within ``[0, 1]``.
+
+        Args:
+            name: Field name, used in the error message.
+            value: Value to check.
+
+        Raises:
+            ValueError: If the value is outside ``[0, 1]``.
+        """
+        if not 0.0 <= value <= 1.0:
+            raise ValueError(f"'{name}' must be in [0, 1], got {value}.")
+
+    @staticmethod
+    def _subclasses_one_of(cls: Any, names: Iterable[str]) -> str | None:
+        """Return the first of ``names`` that ``cls`` is, or derives from, or None if none is.
+
+        Matched by class name rather than by identity, so this module need not import the classes
+        (models and algorithms pull in torch, which importing a config should not).
+        """
+        names = set(names)
+        for base in getattr(cls, "__mro__", ()):
+            if base.__name__ in names:
+                return base.__name__
+        return None
 
     def to_dict(self, keep_none: bool = False) -> dict[str, Any]:
         """Convert the config into a nested dictionary.
@@ -229,7 +174,7 @@ class BaseConfig:
             value = getattr(self, f.name)
             if value is None and f.default is None and not keep_none:
                 continue
-            out[f.name] = _to_plain(value)
+            out[f.name] = BaseConfig._to_plain(value)
         return out
 
     @classmethod
@@ -299,7 +244,7 @@ class BaseConfig:
             resolved = resolve_callable(name)
         except (ImportError, AttributeError, TypeError):
             resolved = None
-        if _subclasses_one_of(resolved, expected) is None:
+        if BaseConfig._subclasses_one_of(resolved, expected) is None:
             raise ValueError(
                 f"{type(self).__name__}.class_name must name one of {list(expected)}, optionally "
                 f"qualified with its module, be an import path to a subclass of one, or be the "
@@ -340,8 +285,8 @@ class GaussianDistributionConfig(BaseConfig):
             ValueError: If any setting is invalid or if ``init_std`` lies outside ``std_range``.
         """
         self._check_class_name()
-        _check_choice("std_type", self.std_type, STD_TYPES)
-        _check_positive("init_std", self.init_std)
+        self.check_choice("std_type", self.std_type, STD_TYPES)
+        self.check_positive("init_std", self.init_std)
 
         if len(self.std_range) != 2:
             raise ValueError(f"'std_range' must be a (min, max) pair, got {self.std_range}.")
@@ -391,7 +336,7 @@ class MLPConfig(BaseConfig):
             ValueError: If any setting is invalid.
         """
         self._check_class_name()
-        _check_choice("activation", self.activation, ACTIVATIONS)
+        self.check_choice("activation", self.activation, ACTIVATIONS)
 
         if len(self.hidden_dims) == 0:
             raise ValueError("'hidden_dims' must contain at least one layer.")
@@ -446,10 +391,10 @@ class SimBaConfig(MLPConfig):
         """
         super().__post_init__()
         for name in ("point_dim", "hidden_dim", "expansion", "num_blocks"):
-            _check_positive(name, getattr(self, name))
+            self.check_positive(name, getattr(self, name))
         if len(self.encoder_dims) == 0 or any(d <= 0 for d in self.encoder_dims):
             raise ValueError(f"'encoder_dims' must be a non-empty list of positive sizes, got {self.encoder_dims}.")
-        _check_positive("head_gain", self.head_gain)
+        self.check_positive("head_gain", self.head_gain)
 
 
 @dataclass
@@ -494,15 +439,15 @@ class CNNEncoderConfig(BaseConfig):
             ValueError: If any setting is invalid, or if a per-layer sequence does not provide
                 exactly one entry per layer.
         """
-        _check_choice("padding", self.padding, PADDING_MODES)
-        _check_choice("global_pool", self.global_pool, GLOBAL_POOL_TYPES)
-        _check_choice("activation", self.activation, ACTIVATIONS)
+        self.check_choice("padding", self.padding, PADDING_MODES)
+        self.check_choice("global_pool", self.global_pool, GLOBAL_POOL_TYPES)
+        self.check_choice("activation", self.activation, ACTIVATIONS)
 
         num_layers = len(self.output_channels)
         if num_layers == 0:
             raise ValueError("'output_channels' must contain at least one layer.")
         for channels in self.output_channels:
-            _check_positive("output_channels", channels)
+            self.check_positive("output_channels", channels)
 
         # Per-layer parameters: a sequence must provide exactly one entry per layer
         for name in ("kernel_size", "stride", "dilation", "norm", "max_pool"):
@@ -517,11 +462,11 @@ class CNNEncoderConfig(BaseConfig):
         for name in ("kernel_size", "stride", "dilation"):
             value = getattr(self, name)
             for entry in value if isinstance(value, (tuple, list)) else (value,):
-                _check_positive(name, entry)
+                self.check_positive(name, entry)
 
         norms = self.norm if isinstance(self.norm, (tuple, list)) else (self.norm,)
         for entry in norms:
-            _check_choice("norm", entry, NORM_TYPES)
+            self.check_choice("norm", entry, NORM_TYPES)
 
 
 @dataclass
@@ -685,17 +630,17 @@ class PPOConfig(BaseConfig):
                 adaptive schedule.
         """
         self._check_class_name()
-        _check_choice("optimizer", self.optimizer.lower(), OPTIMIZERS)
-        _check_choice("schedule", self.schedule, SCHEDULES)
+        self.check_choice("optimizer", self.optimizer.lower(), OPTIMIZERS)
+        self.check_choice("schedule", self.schedule, SCHEDULES)
 
-        _check_positive("learning_rate", self.learning_rate)
-        _check_positive("num_learning_epochs", self.num_learning_epochs)
-        _check_positive("num_mini_batches", self.num_mini_batches)
-        _check_positive("clip_param", self.clip_param)
-        _check_positive("max_grad_norm", self.max_grad_norm)
+        self.check_positive("learning_rate", self.learning_rate)
+        self.check_positive("num_learning_epochs", self.num_learning_epochs)
+        self.check_positive("num_mini_batches", self.num_mini_batches)
+        self.check_positive("clip_param", self.clip_param)
+        self.check_positive("max_grad_norm", self.max_grad_norm)
 
-        _check_unit_interval("gamma", self.gamma)
-        _check_unit_interval("lam", self.lam)
+        self.check_unit_interval("gamma", self.gamma)
+        self.check_unit_interval("lam", self.lam)
 
         if self.value_loss_coef < 0.0:
             raise ValueError(f"'value_loss_coef' must be non-negative, got {self.value_loss_coef}.")
@@ -703,7 +648,7 @@ class PPOConfig(BaseConfig):
             raise ValueError(f"'entropy_coef' must be non-negative, got {self.entropy_coef}.")
 
         if self.desired_kl is not None:
-            _check_positive("desired_kl", self.desired_kl)
+            self.check_positive("desired_kl", self.desired_kl)
         elif self.schedule == "adaptive":
             raise ValueError("'desired_kl' must be set when 'schedule' is 'adaptive'.")
 
@@ -776,8 +721,8 @@ class LoggerConfig(BaseConfig):
         self._check_class_name()
         del self.class_name
 
-        _check_positive("log_interval", self.log_interval)
-        _check_positive("save_interval", self.save_interval)
+        self.check_positive("log_interval", self.log_interval)
+        self.check_positive("save_interval", self.save_interval)
         if self.keep_last_n < 0:
             raise ValueError(f"'keep_last_n' must be zero or more, got {self.keep_last_n}.")
 
@@ -845,6 +790,72 @@ class OnPolicyRunnerConfig(BaseConfig):
     )
     critic: ModelConfig = field(default_factory=MLPConfig)
 
+    @staticmethod
+    def model_config_class(class_name: str | Callable) -> type[ModelConfig]:
+        """Return the config class for the model ``class_name`` names. There is no fallback.
+
+        A registered name (``"SimBaModel"``) selects its config directly. A class, or an import path to
+        one (``"my_pkg.models:MyModel"``), selects the config of the registered model it derives from,
+        so a custom :class:`~telekinesis.rlbotics.models.SimBaModel` subclass is configured as SimBa.
+        Anything else is an error rather than a guess: a model read into the wrong config loses its
+        settings without saying so, and the run trains something other than what was written.
+
+        Args:
+            class_name: The model config's ``class_name``.
+
+        Returns:
+            The config class.
+
+        Raises:
+            ValueError: If ``class_name`` cannot be resolved to a class, or the class derives from none
+                of the registered models.
+        """
+        by_model = {name: cls for cls in MODEL_CONFIGS for name in cls.expected_class_names}
+        if isinstance(class_name, str) and class_name in by_model:
+            return by_model[class_name]
+
+        # Imported here, not at the top: utils pulls in torch, and only a custom model needs it
+        from telekinesis.rlbotics.utils import resolve_callable
+
+        try:
+            model_class = resolve_callable(class_name)
+        except (ImportError, AttributeError, TypeError) as error:
+            raise ValueError(
+                f"Model class_name {class_name!r} is not one of {list(by_model)}, and not an import "
+                f"path to a model class ('module.path:ClassName'): {error}"
+            ) from error
+
+        base = BaseConfig._subclasses_one_of(model_class, by_model)
+        if base is None:
+            raise ValueError(
+                f"Model class {model_class!r} derives from none of {list(by_model)}, so there is no "
+                "config to read its settings into. Subclass one of them."
+            )
+        return by_model[base]
+
+    @staticmethod
+    def model_config_from_dict(cfg: dict[str, Any]) -> ModelConfig:
+        """Build the model config for the ``class_name`` in the given dictionary.
+
+        Args:
+            cfg: Model configuration dictionary. ``class_name`` defaults to ``"MLPModel"``.
+
+        Returns:
+            The config :meth:`model_config_class` selects, read from the dictionary.
+
+        Raises:
+            ValueError: If ``class_name`` names no known model, or the dictionary configures a CNN
+                encoder for a model that is not a CNN.
+        """
+        class_name = cfg.get("class_name", "MLPModel")
+        config_cls = OnPolicyRunnerConfig.model_config_class(class_name)
+        if "cnn_cfg" in cfg and config_cls is not CNNConfig:
+            raise ValueError(
+                f"'cnn_cfg' configures a CNN encoder, but class_name {class_name!r} is not a CNN "
+                "model. Set class_name to CNNModel, or remove cnn_cfg."
+            )
+        return config_cls.from_dict(cfg)
+
     def __post_init__(self) -> None:
         """Validate the runner settings and coerce nested dictionaries into configs.
 
@@ -867,11 +878,11 @@ class OnPolicyRunnerConfig(BaseConfig):
                 f"{self.seed}."
             )
 
-        _check_positive("num_learning_iterations", self.num_learning_iterations)
-        _check_positive("num_steps_per_env", self.num_steps_per_env)
+        self.check_positive("num_learning_iterations", self.num_learning_iterations)
+        self.check_positive("num_steps_per_env", self.num_steps_per_env)
 
         if self.torch_compile_mode is not None:
-            _check_choice("torch_compile_mode", self.torch_compile_mode, TORCH_COMPILE_MODES)
+            self.check_choice("torch_compile_mode", self.torch_compile_mode, TORCH_COMPILE_MODES)
 
         if not self.obs_groups:
             raise ValueError(
@@ -890,9 +901,9 @@ class OnPolicyRunnerConfig(BaseConfig):
         if isinstance(self.algorithm, dict):
             self.algorithm = PPOConfig.from_dict(self.algorithm)
         if isinstance(self.actor, dict):
-            self.actor = _model_config_from_dict(self.actor)
+            self.actor = OnPolicyRunnerConfig.model_config_from_dict(self.actor)
         if isinstance(self.critic, dict):
-            self.critic = _model_config_from_dict(self.critic)
+            self.critic = OnPolicyRunnerConfig.model_config_from_dict(self.critic)
         for role in ("actor", "critic"):
             if not isinstance(getattr(self, role), MODEL_CONFIGS):
                 raise ValueError(
@@ -905,3 +916,150 @@ class OnPolicyRunnerConfig(BaseConfig):
                 "The actor requires a 'distribution_cfg' (e.g. GaussianDistributionConfig()) to "
                 "sample actions."
             )
+
+
+@dataclass
+class ObservationSpec(BaseConfig):
+    """What a policy observes.
+
+    Attributes:
+        groups: Observation groups the policy reads, concatenated in this order.
+        dim: Length of the observation vector the policy expects.
+    """
+
+    groups: list[str]
+    dim: int
+
+    def __post_init__(self) -> None:
+        """Validate the observation spec.
+
+        Raises:
+            ValueError: If there are no groups, or ``dim`` is not positive.
+        """
+        if not self.groups:
+            raise ValueError("'groups' must name at least one observation group.")
+        self.check_positive("dim", self.dim)
+
+
+
+@dataclass
+class ActionSpec(BaseConfig):
+    """What a policy outputs.
+
+    Attributes:
+        dim: Length of the action vector.
+    """
+
+    dim: int
+
+    def __post_init__(self) -> None:
+        """Validate the action spec.
+
+        Raises:
+            ValueError: If ``dim`` is not positive.
+        """
+        self.check_positive("dim", self.dim)
+
+
+@dataclass
+class PolicyManifest(BaseConfig):
+    """Everything a deployment needs to know about a policy beyond its weights.
+
+    Stored as JSON in the ONNX file's metadata, so it travels with the weights and cannot get
+    separated from them. See :meth:`~telekinesis.rlbotics.policy.Policy.embed_manifest`.
+
+    Attributes:
+        name: Registry name: lowercase letters, digits and underscores, starting with a letter.
+        version: Semantic version such as ``"1.0.0"``.
+        observation: What the policy observes.
+        action: What the policy outputs.
+        control_rate_hz: Rate the policy expects to be called at, or None if the environment it was
+            trained in did not say.
+    """
+
+    name: str
+    version: str
+    observation: ObservationSpec
+    action: ActionSpec
+    control_rate_hz: float | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the manifest and coerce nested dictionaries into specs.
+
+        Raises:
+            ValueError: If the name or version is malformed, or a given control rate is not positive.
+        """
+        if not POLICY_NAME.match(self.name):
+            raise ValueError(
+                f"'name' must be lowercase letters, digits and underscores, starting with a letter, "
+                f"got {self.name!r}."
+            )
+        if not POLICY_VERSION.match(self.version):
+            raise ValueError(f"'version' must look like '1.0.0', got {self.version!r}.")
+        if self.control_rate_hz is not None:
+            self.check_positive("control_rate_hz", self.control_rate_hz)
+
+        if isinstance(self.observation, dict):
+            self.observation = ObservationSpec.from_dict(self.observation)
+        if isinstance(self.action, dict):
+            self.action = ActionSpec.from_dict(self.action)
+
+    def to_json(self) -> str:
+        """Return the manifest as JSON text, which is how it is stored inside a policy file."""
+        return json.dumps(self.to_dict())
+
+    @classmethod
+    def from_json(cls, raw: str, source: str | Path | None = None) -> PolicyManifest:
+        """Read a manifest from JSON text.
+
+        Args:
+            raw: The JSON text.
+            source: Where the text came from, such as the policy file, named in an error. Defaults to
+                None.
+
+        Returns:
+            The manifest.
+
+        Raises:
+            ValueError: If the text is not JSON, or does not describe a valid manifest.
+        """
+        try:
+            return cls.from_dict(json.loads(raw))
+        except (json.JSONDecodeError, TypeError, ValueError) as error:
+            where = f" in '{source}'" if source is not None else ""
+            raise ValueError(f"The manifest{where} is not valid: {error}") from error
+
+
+@dataclass(frozen=True)
+class PolicyInfo:
+    """One line of a registry listing: enough to choose a policy without opening it.
+
+    Attributes:
+        name: Registry name.
+        version: Semantic version.
+        control_rate_hz: Rate the policy expects to be called at, or None if it states none.
+        path: Where the policy file is.
+    """
+
+    name: str
+    version: str
+    control_rate_hz: float | None
+    path: Path
+
+    @classmethod
+    def from_manifest(cls, manifest: PolicyManifest, path: Path) -> PolicyInfo:
+        """Summarize a manifest.
+
+        Args:
+            manifest: The manifest to summarize.
+            path: Where the policy file is.
+
+        Returns:
+            The summary.
+        """
+        return cls(
+            name=manifest.name,
+            version=manifest.version,
+            control_rate_hz=manifest.control_rate_hz,
+            path=path,
+        )

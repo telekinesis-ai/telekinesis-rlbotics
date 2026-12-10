@@ -15,7 +15,6 @@ from telekinesis.rlbotics.config import (
     OnPolicyRunnerConfig,
     PPOConfig,
     SimBaConfig,
-    _model_config_from_dict,
 )
 from telekinesis.rlbotics.envs.base import VecEnv
 from telekinesis.rlbotics.logger import Logger
@@ -75,27 +74,27 @@ class PointsEnv(VecEnv):
 
 class TestSimBaConfig:
     def test_factory_routes_simba_by_class_name(self):
-        cfg = _model_config_from_dict({"class_name": "SimBaModel", "point_dim": 30})
+        cfg = OnPolicyRunnerConfig.model_config_from_dict({"class_name": "SimBaModel", "point_dim": 30})
         assert isinstance(cfg, SimBaConfig)
         assert cfg.point_dim == 30
 
     def test_factory_still_builds_plain_mlp_configs(self):
-        assert type(_model_config_from_dict({"class_name": "MLPModel"})) is MLPConfig
+        assert type(OnPolicyRunnerConfig.model_config_from_dict({"class_name": "MLPModel"})) is MLPConfig
 
     def test_import_path_to_a_custom_subclass_gets_its_parents_config(self):
         """Test that a custom model named by import path is configured as the model it extends."""
-        cfg = _model_config_from_dict({"class_name": f"{__name__}:CustomSimBa", "point_dim": 30})
+        cfg = OnPolicyRunnerConfig.model_config_from_dict({"class_name": f"{__name__}:CustomSimBa", "point_dim": 30})
 
         assert type(cfg) is SimBaConfig
         assert cfg.class_name == f"{__name__}:CustomSimBa"
 
     def test_custom_subclass_passed_directly_gets_its_parents_config(self):
         """Test that a subclass passed as the class itself is not mistaken for a plain MLP."""
-        assert type(_model_config_from_dict({"class_name": CustomSimBa, "point_dim": 30})) is SimBaConfig
+        assert type(OnPolicyRunnerConfig.model_config_from_dict({"class_name": CustomSimBa, "point_dim": 30})) is SimBaConfig
 
     def test_qualified_built_in_name_is_accepted(self):
         """Test that a built-in model can also be named by its full import path."""
-        cfg = _model_config_from_dict({"class_name": "telekinesis.rlbotics.models:SimBaModel"})
+        cfg = OnPolicyRunnerConfig.model_config_from_dict({"class_name": "telekinesis.rlbotics.models:SimBaModel"})
         assert type(cfg) is SimBaConfig
 
     @pytest.mark.parametrize(
@@ -109,7 +108,7 @@ class TestSimBaConfig:
     def test_unknown_model_fails_instead_of_falling_back(self, class_name, match):
         """Test that a model no config fits is an error at load time, not an MLPConfig."""
         with pytest.raises(ValueError, match=match):
-            _model_config_from_dict({"class_name": class_name})
+            OnPolicyRunnerConfig.model_config_from_dict({"class_name": class_name})
 
     def test_runner_config_rejects_a_non_model_config(self):
         """Test that a wrong config object for the actor fails when the config is built, not in the runner."""
@@ -119,9 +118,9 @@ class TestSimBaConfig:
     def test_cnn_cfg_without_a_cnn_model_is_rejected(self):
         """Test that a CNN encoder config is not silently dropped or used to guess the model."""
         with pytest.raises(ValueError, match="cnn_cfg"):
-            _model_config_from_dict({"cnn_cfg": {}})
+            OnPolicyRunnerConfig.model_config_from_dict({"cnn_cfg": {}})
         with pytest.raises(ValueError, match="cnn_cfg"):
-            _model_config_from_dict({"class_name": "SimBaModel", "cnn_cfg": {}})
+            OnPolicyRunnerConfig.model_config_from_dict({"class_name": "SimBaModel", "cnn_cfg": {}})
 
     def test_every_model_has_exactly_one_config_and_one_constructor(self):
         """Test that config parsing and model building agree on the same model names.
@@ -136,7 +135,7 @@ class TestSimBaConfig:
         assert sorted(configured) == sorted(MODELS)
         for name, model_class in MODELS.items():
             assert callable(getattr(model_class, "from_obs", None)), name
-            assert type(_model_config_from_dict({"class_name": name})).expected_class_names == (name,)
+            assert type(OnPolicyRunnerConfig.model_config_from_dict({"class_name": name})).expected_class_names == (name,)
 
     @pytest.mark.parametrize(
         "field,value", [("point_dim", 0), ("num_blocks", 0), ("encoder_dims", []), ("head_gain", 0.0)]

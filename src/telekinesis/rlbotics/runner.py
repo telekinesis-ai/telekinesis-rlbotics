@@ -10,16 +10,20 @@ import torch
 from loguru import logger
 from tensordict import TensorDict
 
-from telekinesis.rlbotics.algorithms import ALGORITHMS, check_nan
+from telekinesis.rlbotics.algorithms import ALGORITHMS
 from telekinesis.rlbotics.checkpoint import CheckpointManager
 from telekinesis.rlbotics.config import (
+    ActionSpec,
     ModelConfig,
+    ObservationSpec,
     OnPolicyRunnerConfig,
     PPOConfig,
+    PolicyManifest,
 )
 from telekinesis.rlbotics.envs.base import VecEnv
 from telekinesis.rlbotics.logger import Logger, VideoLogger
 from telekinesis.rlbotics.models import MODELS, Model
+from telekinesis.rlbotics.policy import Policy
 from telekinesis.rlbotics.rollout import RolloutBuffer
 from telekinesis.rlbotics.utils import resolve_callable, resolve_device, set_seed
 
@@ -180,6 +184,26 @@ class OnPolicyRunner:
         else:
             self.resumed_from = None
 
+    @staticmethod
+    def check_nan(obs: TensorDict, rewards: torch.Tensor, dones: torch.Tensor) -> None:
+        """Raise ``ValueError`` if any environment output contains NaN."""
+        for key, tensor in obs.items():
+            if torch.isnan(tensor).any():
+                raise ValueError(
+                    f"The observation group '{key}' returned by the environment contains NaN values. This usually indicates"
+                    " a bug in the environment's step() or reset() function."
+                )
+        if torch.isnan(rewards).any():
+            raise ValueError(
+                "The rewards returned by the environment contain NaN values. This usually indicates a bug in the"
+                " environment's reward computation."
+            )
+        if torch.isnan(dones).any():
+            raise ValueError(
+                "The dones returned by the environment contain NaN values. This usually indicates a bug in the"
+                " environment's termination logic."
+            )
+
     def _obs_set_shape(self, obs: TensorDict, set_name: str) -> tuple[int, ...]:
         """Return the per-environment shape of an observation set.
 
@@ -325,7 +349,7 @@ class OnPolicyRunner:
 
                     # Catch environment bugs early, before they propagate into the models
                     if self.runner_cfg.check_for_nan:
-                        check_nan(obs, rewards, dones)
+                        self.check_nan(obs, rewards, dones)
 
                     # Process environment step in algorithm
                     self.alg.process_env_step(obs, rewards, dones, extras)
@@ -558,7 +582,12 @@ class OnPolicyRunner:
         traced_model.save(save_path)
 
     def export(
-        self, path: str | None = None, filename: str = "policy.onnx", from_best: bool = True
+        self,
+        path: str | None = None,
+        filename: str = "policy.onnx",
+        from_best: bool = True,
+        name: str | None = None,
+        version: str | None = None,
     ) -> Path:
         """Export the best policy for deployment and return the file written.
 
@@ -577,13 +606,22 @@ class OnPolicyRunner:
             filename: Name of the exported file.
             from_best: Whether to export the run's best checkpoint. Defaults to True. False exports
                 the current policy, which is what you want when comparing where training ended up.
+            name: Name to give the policy, which makes the export publishable: a manifest is stored in
+                the file's metadata, and a :class:`~telekinesis.rlbotics.policy.PolicyRegistry` will
+                not take a file without one. Defaults to None, which exports the bare policy. Needs
+                ``version`` too.
+            version: Version of the policy, such as ``"1.0.0"``. Needs ``name`` too.
+
+        Everything else in the manifest is read from the run: what the policy observes from the
+        observation groups, its action size and the rate it is called at from the environment.
 
         Returns:
             The path of the exported policy.
 
         Raises:
             ValueError: If there is no directory to write to, which happens when logging is off and
-                no path is given.
+                no path is given, if only one of ``name`` and ``version`` is given, or if either is
+                malformed.
         """
         directory = Path(path) if path is not None else (
             Path(self.log_dir) if self.log_dir is not None else None
@@ -595,6 +633,9 @@ class OnPolicyRunner:
             )
 
         policy = self._policy_for_export(from_best)
+
+        # Built before anything is written, so a malformed name or version leaves no file
+        manifest = self._build_manifest(name, version, policy)
 
         directory.mkdir(parents=True, exist_ok=True)
         save_path = directory / filename
@@ -624,7 +665,44 @@ class OnPolicyRunner:
             # since the wrapper's argument name is not part of this method's contract
             dynamic_shapes=({0: torch.export.Dim("batch")},),
         )
+        if manifest is not None:
+            Policy.embed_manifest(save_path, manifest)
         return save_path
+
+    def _build_manifest(
+        self, name: str | None, version: str | None, policy: Model
+    ) -> PolicyManifest | None:
+        """Describe the policy about to be exported, from the run and its environment.
+
+        Args:
+            name: The name to publish the policy under, or None for no manifest.
+            version: The version to publish it as, or None for no manifest.
+            policy: The policy being exported.
+
+        Returns:
+            The manifest, or None if neither ``name`` nor ``version`` was given.
+
+        Raises:
+            ValueError: If only one of ``name`` and ``version`` is given, or either is malformed.
+        """
+        if name is None and version is None:
+            return None
+        if name is None or version is None:
+            raise ValueError(
+                "A manifest needs both 'name' and 'version'. Give both, or neither to export the "
+                "bare policy."
+            )
+
+        example = self._export_dummy_input(policy)
+        return PolicyManifest(
+            name=name,
+            version=version,
+            observation=ObservationSpec(
+                groups=list(self.obs_groups["actor"]), dim=int(example[0].numel())
+            ),
+            action=ActionSpec(dim=self.env.num_actions),
+            control_rate_hz=getattr(self.env, "control_rate_hz", None),
+        )
 
     def export_policy_to_onnx(
         self, path: str, filename: str = "policy.onnx", verbose: bool = False

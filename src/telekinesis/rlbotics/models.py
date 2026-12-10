@@ -8,131 +8,9 @@ import torch
 import torch.nn as nn
 from functools import reduce
 
-from telekinesis.rlbotics.config import CNNConfig, CNNEncoderConfig, GaussianDistributionConfig, MLPConfig, SimBaConfig
-from telekinesis.rlbotics.distributions import Distribution, GaussianDistribution, SquashedGaussianDistribution
+from telekinesis.rlbotics.config import CNNConfig, CNNEncoderConfig, MLPConfig, SimBaConfig
+from telekinesis.rlbotics.distributions import Distribution
 from telekinesis.rlbotics.normalization import EmpiricalNormalization
-
-# Distribution classes that can be named by a distribution config
-DISTRIBUTIONS = {
-    "GaussianDistribution": GaussianDistribution,
-    "SquashedGaussianDistribution": SquashedGaussianDistribution,
-}
-
-
-def build_distribution(cfg: GaussianDistributionConfig, act_dim: int) -> Distribution:
-    """Build a distribution module from its config.
-
-    Args:
-        cfg: Distribution configuration.
-        act_dim: Dimension of the distribution output.
-
-    Returns:
-        The configured distribution module.
-
-    Raises:
-        ValueError: If the configured distribution class is unknown.
-    """
-    # A class passed directly is used as-is, a name is looked up
-    if callable(cfg.class_name):
-        distribution_class = cfg.class_name
-    elif cfg.class_name in DISTRIBUTIONS:
-        distribution_class = DISTRIBUTIONS[cfg.class_name]
-    else:
-        raise ValueError(
-            f"Unknown distribution '{cfg.class_name}'. Supported: {list(DISTRIBUTIONS)}, or pass the class directly."
-        )
-
-    distribution = distribution_class(act_dim=act_dim, init_std=cfg.init_std, std_range=cfg.std_range)
-    # A standard deviation that is not learned is a frozen parameter
-    distribution.log_std_param.requires_grad_(cfg.learn_std)
-    return distribution
-
-
-def _get_param(param, idx):
-    """Get a parameter for the given index.
-
-    Args:
-        param: Parameter or list/tuple of parameters.
-        idx: Index to get the parameter for.
-    """
-    if isinstance(param, (tuple, list)):
-        return param[idx]
-    return param
-
-
-def _resolve_activation(act_name: str) -> nn.Module:
-    """Resolve activation function from name.
-
-    Args:
-        act_name: Name of the activation function.
-
-    Returns:
-        The activation function module.
-    """
-    activations = {
-        "relu": nn.ReLU(),
-        "elu": nn.ELU(),
-        "selu": nn.SELU(),
-        "tanh": nn.Tanh(),
-        "sigmoid": nn.Sigmoid(),
-        "leaky_relu": nn.LeakyReLU(),
-        "gelu": nn.GELU(),
-        "swish": nn.SiLU(),
-        "identity": nn.Identity(),
-    }
-    if act_name not in activations:
-        raise ValueError(
-            f"Unknown activation: {act_name}. Supported: {list(activations.keys())}"
-        )
-    return activations[act_name]
-
-
-def _compute_padding(
-    input_hw: tuple[int, int],
-    kernel: int,
-    stride: int,
-    dilation: int,
-) -> tuple[int, int]:
-    """Compute optimal padding for convolution layer.
-
-    Reference: https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
-    """
-    h = math.ceil(
-        (stride * math.floor(input_hw[0] / stride) - input_hw[0]
-         - stride + dilation * (kernel - 1) + 1) / 2
-    )
-    w = math.ceil(
-        (stride * math.floor(input_hw[1] / stride) - input_hw[1]
-         - stride + dilation * (kernel - 1) + 1) / 2
-    )
-    return (h, w)
-
-
-def _compute_output_dim(
-    input_hw: tuple[int, int],
-    kernel: int,
-    stride: int,
-    dilation: int,
-    padding: tuple[int, int],
-    is_max_pool: bool = False,
-) -> tuple[int, int]:
-    """Compute output spatial dimensions after convolution.
-
-    Reference: https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
-    """
-    h = math.floor(
-        (input_hw[0] + 2 * padding[0] - dilation * (kernel - 1) - 1) / stride + 1
-    )
-    w = math.floor(
-        (input_hw[1] + 2 * padding[1] - dilation * (kernel - 1) - 1) / stride + 1
-    )
-
-    if is_max_pool:
-        h = math.ceil(h / 2)
-        w = math.ceil(w / 2)
-
-    return (h, w)
-
 
 class MLP(nn.Sequential):
     """Multi-Layer Perceptron.
@@ -143,6 +21,33 @@ class MLP(nn.Sequential):
     - Optional last activation function
     - Optional output reshaping
     """
+
+    @staticmethod
+    def resolve_activation(act_name: str) -> nn.Module:
+        """Resolve activation function from name.
+
+        Args:
+            act_name: Name of the activation function.
+
+        Returns:
+            The activation function module.
+        """
+        activations = {
+            "relu": nn.ReLU(),
+            "elu": nn.ELU(),
+            "selu": nn.SELU(),
+            "tanh": nn.Tanh(),
+            "sigmoid": nn.Sigmoid(),
+            "leaky_relu": nn.LeakyReLU(),
+            "gelu": nn.GELU(),
+            "swish": nn.SiLU(),
+            "identity": nn.Identity(),
+        }
+        if act_name not in activations:
+            raise ValueError(
+                f"Unknown activation: {act_name}. Supported: {list(activations.keys())}"
+            )
+        return activations[act_name]
 
     def __init__(
         self,
@@ -164,9 +69,9 @@ class MLP(nn.Sequential):
         super().__init__()
 
         # Resolve activation functions
-        activation_mod = _resolve_activation(activation)
+        activation_mod = MLP.resolve_activation(activation)
         last_activation_mod = (
-            _resolve_activation(last_activation)
+            MLP.resolve_activation(last_activation)
             if last_activation is not None
             else None
         )
@@ -231,6 +136,65 @@ class CNN(nn.Sequential):
     - Kaiming weight initialization
     """
 
+    @staticmethod
+    def get_param(param, idx):
+        """Get a parameter for the given index.
+
+        Args:
+            param: Parameter or list/tuple of parameters.
+            idx: Index to get the parameter for.
+        """
+        if isinstance(param, (tuple, list)):
+            return param[idx]
+        return param
+
+    @staticmethod
+    def compute_padding(
+        input_hw: tuple[int, int],
+        kernel: int,
+        stride: int,
+        dilation: int,
+    ) -> tuple[int, int]:
+        """Compute optimal padding for convolution layer.
+
+        Reference: https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
+        """
+        h = math.ceil(
+            (stride * math.floor(input_hw[0] / stride) - input_hw[0]
+             - stride + dilation * (kernel - 1) + 1) / 2
+        )
+        w = math.ceil(
+            (stride * math.floor(input_hw[1] / stride) - input_hw[1]
+             - stride + dilation * (kernel - 1) + 1) / 2
+        )
+        return (h, w)
+
+    @staticmethod
+    def compute_output_dim(
+        input_hw: tuple[int, int],
+        kernel: int,
+        stride: int,
+        dilation: int,
+        padding: tuple[int, int],
+        is_max_pool: bool = False,
+    ) -> tuple[int, int]:
+        """Compute output spatial dimensions after convolution.
+
+        Reference: https://pytorch.org/docs/stable/generated/torch.nn.Conv2d.html
+        """
+        h = math.floor(
+            (input_hw[0] + 2 * padding[0] - dilation * (kernel - 1) - 1) / stride + 1
+        )
+        w = math.floor(
+            (input_hw[1] + 2 * padding[1] - dilation * (kernel - 1) - 1) / stride + 1
+        )
+
+        if is_max_pool:
+            h = math.ceil(h / 2)
+            w = math.ceil(w / 2)
+
+        return (h, w)
+
     def __init__(
         self,
         input_dim: tuple[int, int],
@@ -264,22 +228,22 @@ class CNN(nn.Sequential):
         """
         super().__init__()
 
-        activation_fn = _resolve_activation(activation)
+        activation_fn = MLP.resolve_activation(activation)
         layers = []
 
         last_channels = input_channels
         last_dim = input_dim
 
         for idx in range(len(output_channels)):
-            k = _get_param(kernel_size, idx)
-            s = _get_param(stride, idx)
-            d = _get_param(dilation, idx)
-            n = _get_param(norm, idx)
-            pool = _get_param(max_pool, idx)
+            k = CNN.get_param(kernel_size, idx)
+            s = CNN.get_param(stride, idx)
+            d = CNN.get_param(dilation, idx)
+            n = CNN.get_param(norm, idx)
+            pool = CNN.get_param(max_pool, idx)
 
             # Compute padding
             if padding in ["zeros", "reflect", "replicate", "circular"]:
-                p = _compute_padding(last_dim, k, s, d)
+                p = CNN.compute_padding(last_dim, k, s, d)
             else:
                 p = (0, 0)
 
@@ -302,7 +266,7 @@ class CNN(nn.Sequential):
             elif n == "batch":
                 layers.append(nn.BatchNorm2d(output_channels[idx]))
             elif n == "layer":
-                norm_dim = _compute_output_dim(last_dim, k, s, d, p)
+                norm_dim = CNN.compute_output_dim(last_dim, k, s, d, p)
                 layers.append(nn.LayerNorm([output_channels[idx], norm_dim[0], norm_dim[1]]))
             else:
                 raise ValueError(
@@ -315,9 +279,9 @@ class CNN(nn.Sequential):
             # Max pooling
             if pool:
                 layers.append(nn.MaxPool2d(kernel_size=3, stride=2, padding=1))
-                last_dim = _compute_output_dim(last_dim, k, s, d, p, is_max_pool=True)
+                last_dim = CNN.compute_output_dim(last_dim, k, s, d, p, is_max_pool=True)
             else:
-                last_dim = _compute_output_dim(last_dim, k, s, d, p)
+                last_dim = CNN.compute_output_dim(last_dim, k, s, d, p)
 
             last_channels = output_channels[idx]
 
@@ -439,7 +403,7 @@ class MLPModel(nn.Module):
 
         # Build the output distribution, if the model is stochastic
         self.distribution = (
-            build_distribution(cfg.distribution_cfg, output_dim) if cfg.distribution_cfg is not None else None
+            Distribution.from_config(cfg.distribution_cfg, output_dim) if cfg.distribution_cfg is not None else None
         )
 
         self.obs_normalizer = self._build_obs_normalizer(cfg, input_dim)
@@ -775,7 +739,7 @@ class CNNModel(nn.Module):
 
         # Build the output distribution, if the model is stochastic
         self.distribution = (
-            build_distribution(cfg.distribution_cfg, output_dim) if cfg.distribution_cfg is not None else None
+            Distribution.from_config(cfg.distribution_cfg, output_dim) if cfg.distribution_cfg is not None else None
         )
 
         # Create CNN encoder

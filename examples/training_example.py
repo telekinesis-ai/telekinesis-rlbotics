@@ -25,6 +25,11 @@ Try a config without writing into its own ``logs/`` directory:
 
     python examples/training_example.py configs/gymnasium/Pendulum-v1.yaml --log-dir /tmp/rlbotics
 
+Give the exported policy a name and a version, which makes it publishable to a PolicyRegistry:
+
+    python examples/training_example.py configs/gymnasium/Pendulum-v1.yaml \\
+        --policy-name pendulum_swingup --policy-version 1.0.0
+
 Resume from the newest checkpoint, or the best scoring one:
 
     python examples/training_example.py configs/gymnasium/Hopper-v5.yaml --resume
@@ -49,7 +54,7 @@ import torch
 import yaml
 from loguru import logger
 
-from telekinesis.rlbotics.config import OnPolicyRunnerConfig
+from telekinesis.rlbotics.config import POLICY_NAME, POLICY_VERSION, OnPolicyRunnerConfig
 from telekinesis.rlbotics.envs.base import VecEnv
 from telekinesis.rlbotics.policy import Policy
 from telekinesis.rlbotics.runner import OnPolicyRunner
@@ -281,7 +286,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Continue from 'last', 'best', or a checkpoint path. Overrides runner.logger.resume.",
     )
 
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--policy-name",
+        metavar="NAME",
+        help="Name to export the policy under, such as g1_walk. Needs --policy-version.",
+    )
+
+    parser.add_argument(
+        "--policy-version",
+        metavar="VERSION",
+        help="Version to export the policy as, such as 1.0.0. Needs --policy-name.",
+    )
+
+    args = parser.parse_args(argv)
+
+    # Checked here, before training, so a typo does not cost a whole run
+    if (args.policy_name is None) != (args.policy_version is None):
+        parser.error("--policy-name and --policy-version go together.")
+    if args.policy_name is not None and not POLICY_NAME.match(args.policy_name):
+        parser.error(f"--policy-name must be lowercase letters, digits and underscores, got {args.policy_name!r}.")
+    if args.policy_version is not None and not POLICY_VERSION.match(args.policy_version):
+        parser.error(f"--policy-version must look like 1.0.0, got {args.policy_version!r}.")
+
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -344,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     runner.learn()
 
     # 5. Export the policy
-    policy_path = runner.export()
+    policy_path = runner.export(name=args.policy_name, version=args.policy_version)
     logger.info(f"exported policy: {policy_path}")
 
     # 6. Deploy the exported policy, before the environment is torn down

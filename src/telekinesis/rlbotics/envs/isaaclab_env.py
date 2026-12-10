@@ -377,6 +377,12 @@ class IsaacLabVecEnv(VecEnv):
         return self.unwrapped.render()
 
     @property
+    def control_rate_hz(self) -> float:
+        """Return how many times a second the task steps: one over Isaac Lab's ``step_dt``, which is
+        the physics timestep times the decimation."""
+        return 1.0 / float(self.unwrapped.step_dt)
+
+    @property
     def render_fps(self) -> float:
         """Return the simulation's step rate, for timing a recorded video."""
         return self.unwrapped.metadata.get("render_fps", 30.0)

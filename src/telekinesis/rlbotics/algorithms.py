@@ -465,16 +465,42 @@ class PPO:
             # The distribution has not been updated with a model output yet
             return None
 
+    @staticmethod
+    def compile_model(model: torch.nn.Module, mode: str | None = None) -> torch.nn.Module:
+        """Wrap a model with :func:`torch.compile`, validating the compile mode.
+
+        Args:
+            model: The model to compile.
+            mode: The :func:`torch.compile` mode. CUDA-graph modes (``"reduce-overhead"``, ``"max-autotune"``) are rejected
+            because they are incompatible with the multi-model forward patterns used by the algorithms (graph replay
+            overwrites the previous call's output buffer). Use ``"default"`` or ``"max-autotune-no-cudagraphs"`` instead.
+            Defaults to ``None``, in which case compilation is disabled.
+
+        Returns:
+            The compiled model, or the original model if ``mode`` is ``None``.
+
+        Raises:
+            ValueError: If ``mode`` is one of the unsupported CUDA-graph modes.
+        """
+        if mode is None:
+            return model
+        if mode in ("reduce-overhead", "max-autotune"):
+            raise ValueError(
+                f"torch_compile_mode='{mode}' uses CUDA graphs which are incompatible with the algorithms' multi-model "
+                f"forward pattern. Use 'default' or 'max-autotune-no-cudagraphs', or set to None to disable."
+            )
+        return torch.compile(model, mode=mode)  # type: ignore
+
     def compile(self, mode: str | None = None) -> None:
         """Compile actor and critic with ``torch.compile``.
 
-        See :func:`~rlbotics.algorithms.compile_model` for the set of accepted modes.
+        See :meth:`compile_model` for the set of accepted modes.
 
         Args:
             mode: ``torch.compile`` mode. Defaults to ``None``, in which case compilation is disabled.
         """
-        self.actor = compile_model(self._raw_actor, mode)  # type: ignore
-        self.critic = compile_model(self._raw_critic, mode)  # type: ignore
+        self.actor = PPO.compile_model(self._raw_actor, mode)  # type: ignore
+        self.critic = PPO.compile_model(self._raw_critic, mode)  # type: ignore
 
     def broadcast_parameters(self) -> None:
         """Broadcast model parameters to all GPUs."""
@@ -510,52 +536,6 @@ class PPO:
                 param.grad.data.copy_(all_grads[offset : offset + numel].view_as(param.grad.data))
                 # Update the offset for the next parameter
                 offset += numel
-
-
-def check_nan(obs: TensorDict, rewards: torch.Tensor, dones: torch.Tensor) -> None:
-    """Raise ``ValueError`` if any environment output contains NaN."""
-    for key, tensor in obs.items():
-        if torch.isnan(tensor).any():
-            raise ValueError(
-                f"The observation group '{key}' returned by the environment contains NaN values. This usually indicates"
-                " a bug in the environment's step() or reset() function."
-            )
-    if torch.isnan(rewards).any():
-        raise ValueError(
-            "The rewards returned by the environment contain NaN values. This usually indicates a bug in the"
-            " environment's reward computation."
-        )
-    if torch.isnan(dones).any():
-        raise ValueError(
-            "The dones returned by the environment contain NaN values. This usually indicates a bug in the"
-            " environment's termination logic."
-        )
-
-
-def compile_model(model: torch.nn.Module, mode: str | None = None) -> torch.nn.Module:
-    """Wrap a model with :func:`torch.compile`, validating the compile mode.
-
-    Args:
-        model: The model to compile.
-        mode: The :func:`torch.compile` mode. CUDA-graph modes (``"reduce-overhead"``, ``"max-autotune"``) are rejected
-        because they are incompatible with the multi-model forward patterns used by the algorithms (graph replay
-        overwrites the previous call's output buffer). Use ``"default"`` or ``"max-autotune-no-cudagraphs"`` instead.
-        Defaults to ``None``, in which case compilation is disabled.
-
-    Returns:
-        The compiled model, or the original model if ``mode`` is ``None``.
-
-    Raises:
-        ValueError: If ``mode`` is one of the unsupported CUDA-graph modes.
-    """
-    if mode is None:
-        return model
-    if mode in ("reduce-overhead", "max-autotune"):
-        raise ValueError(
-            f"torch_compile_mode='{mode}' uses CUDA graphs which are incompatible with the algorithms' multi-model "
-            f"forward pattern. Use 'default' or 'max-autotune-no-cudagraphs', or set to None to disable."
-        )
-    return torch.compile(model, mode=mode)  # type: ignore
 
 
 # Algorithm classes that can be named by an algorithm config

@@ -47,6 +47,13 @@ class VecEnv(ABC):
     cfg: dict | object
     """The environment's own configuration, for logging and introspection."""
 
+    control_rate_hz: float | None
+    """How many times a second the environment steps, which is how often a policy is called.
+
+    Optional. Read when a policy is exported, to record the rate it was trained at. An environment
+    that cannot tell leaves it out, and the exported policy then states no rate.
+    """
+
     @abstractmethod
     def reset(self) -> TensorDict:
         """Reset all environments.

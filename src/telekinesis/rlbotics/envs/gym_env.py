@@ -327,6 +327,19 @@ class GymnasiumVecEnv(VecEnv):
         return self.venv.render()
 
     @property
+    def control_rate_hz(self) -> float | None:
+        """Return how many times a second the task steps, or None if it does not say.
+
+        Read from the task's ``dt``, which is the time one step advances the simulation. That is not
+        ``render_fps``: Pendulum renders at 30 frames a second but steps every 0.05 s, or 20 Hz.
+        """
+        unwrapped = self.venv.unwrapped
+        # A vector environment holds its sub-environments, a natively batched task is itself one
+        task = unwrapped.envs[0].unwrapped if hasattr(unwrapped, "envs") else unwrapped
+        step = getattr(task, "dt", None)
+        return 1.0 / float(step) if step else None
+
+    @property
     def render_fps(self) -> float:
         """Return the frame rate the task renders at, for timing a recorded video."""
         return float(self.venv.metadata.get("render_fps", 30.0))

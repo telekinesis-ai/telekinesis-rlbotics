@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import torch
 import torch.nn as nn
 from torch.distributions import Normal
+
+if TYPE_CHECKING:
+    from telekinesis.rlbotics.config import GaussianDistributionConfig
 
 
 class Distribution(nn.Module):
@@ -18,6 +23,41 @@ class Distribution(nn.Module):
     Subclasses must implement all abstract methods and properties to define a specific distribution
     type.
     """
+
+    @classmethod
+    def from_config(cls, cfg: GaussianDistributionConfig, act_dim: int) -> Distribution:
+        """Build a distribution module from its config.
+
+        A class given in ``cfg.class_name`` is used as-is, and a name is looked up among the
+        distributions of this module.
+
+        Args:
+            cfg: Distribution configuration.
+            act_dim: Dimension of the distribution output.
+
+        Returns:
+            The configured distribution module.
+
+        Raises:
+            ValueError: If the configured distribution class is unknown.
+        """
+        registry = {
+            "GaussianDistribution": GaussianDistribution,
+            "SquashedGaussianDistribution": SquashedGaussianDistribution,
+        }
+        if callable(cfg.class_name):
+            distribution_class = cfg.class_name
+        elif cfg.class_name in registry:
+            distribution_class = registry[cfg.class_name]
+        else:
+            raise ValueError(
+                f"Unknown distribution '{cfg.class_name}'. Supported: {list(registry)}, or pass the class directly."
+            )
+
+        distribution = distribution_class(act_dim=act_dim, init_std=cfg.init_std, std_range=cfg.std_range)
+        # A standard deviation that is not learned is a frozen parameter
+        distribution.log_std_param.requires_grad_(cfg.learn_std)
+        return distribution
 
     def __init__(self, act_dim: int) -> None:
         """Initialize the distribution module.

@@ -679,6 +679,75 @@ class TestExport:
         with pytest.raises(ValueError, match="nowhere to export to"):
             runner.export()
 
+    def test_embeds_a_manifest_read_from_the_run(self):
+        """Test that a name and version are all it takes, and the rest comes from the run."""
+        pytest.importorskip("onnxruntime")
+        from telekinesis.rlbotics.policy import Policy
+
+        runner = self._runner()
+        runner.env.control_rate_hz = 50.0
+        with tempfile.TemporaryDirectory() as temp_dir:
+            plain = Policy(runner.export(path=temp_dir, filename="plain.onnx"))
+            labelled = Policy(
+                runner.export(path=temp_dir, filename="labelled.onnx", name="mock_policy", version="1.0.0")
+            )
+
+            assert plain.manifest is None
+            manifest = labelled.manifest
+            assert (manifest.name, manifest.version) == ("mock_policy", "1.0.0")
+            assert manifest.observation.groups == ["observation"]
+            assert manifest.observation.dim == 8
+            assert manifest.action.dim == 2
+            assert manifest.control_rate_hz == 50.0
+
+            obs = np.random.default_rng(0).standard_normal((5, 8)).astype(np.float32)
+            np.testing.assert_allclose(labelled.get_action(obs), plain.get_action(obs), atol=1e-6)
+
+    def test_an_environment_that_does_not_say_its_rate_leaves_it_out(self):
+        """Test that an unknown control rate is recorded as unknown, not guessed."""
+        pytest.importorskip("onnxruntime")
+        from telekinesis.rlbotics.policy import Policy
+
+        runner = self._runner()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = runner.export(path=temp_dir, name="mock_policy", version="1.0.0")
+
+            assert Policy(path).manifest.control_rate_hz is None
+
+    def test_an_exported_policy_can_be_published(self):
+        """Test the whole path: train-side export, publish, load by name."""
+        pytest.importorskip("onnxruntime")
+        from telekinesis.rlbotics.policy import PolicyRegistry
+
+        runner = self._runner()
+        with tempfile.TemporaryDirectory() as export_dir, tempfile.TemporaryDirectory() as registry_dir:
+            path = runner.export(path=export_dir, name="mock_policy", version="1.0.0")
+
+            registry = PolicyRegistry(registry_dir)
+            registry.publish(path)
+
+            assert registry.load("mock_policy").manifest.name == "mock_policy"
+
+    def test_a_name_needs_a_version(self):
+        """Test that half an identity is refused rather than guessed, and leaves no file."""
+        runner = self._runner()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with pytest.raises(ValueError, match="both 'name' and 'version'"):
+                runner.export(path=temp_dir, name="mock_policy")
+            with pytest.raises(ValueError, match="both 'name' and 'version'"):
+                runner.export(path=temp_dir, version="1.0.0")
+
+            assert list(Path(temp_dir).iterdir()) == []
+
+    def test_a_malformed_name_leaves_no_file(self):
+        """Test that a name the registry would refuse is caught before anything is written."""
+        runner = self._runner()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with pytest.raises(ValueError, match="'name'"):
+                runner.export(path=temp_dir, name="Mock Policy", version="1.0.0")
+
+            assert list(Path(temp_dir).iterdir()) == []
+
 
 class TestBestCheckpoint:
     """Test that training keeps the best policy and that resuming can start from it."""

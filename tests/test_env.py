@@ -217,6 +217,14 @@ class TestGymnasiumVecEnv:
         assert torch.allclose(env.action_high, torch.tensor([2.0]))
         env.close()
 
+    @pytest.mark.parametrize("task, rate", [("Pendulum-v1", 20.0), ("Hopper-v5", 125.0)])
+    def test_control_rate_is_the_tasks_step_not_its_render_rate(self, task, rate):
+        """Test that the rate is one over the step ``dt``. Pendulum renders at 30 fps but steps at 20 Hz."""
+        env = GymnasiumVecEnv(task, num_envs=2, device="cpu")
+
+        assert env.control_rate_hz == pytest.approx(rate)
+        env.close()
+
     def test_reads_a_different_task_from_the_id(self):
         """Test that switching the id is all a different continuous task needs."""
         env = GymnasiumVecEnv("MountainCarContinuous-v0", num_envs=2, device="cpu")
@@ -455,6 +463,7 @@ class _FakeSimEnv:
         self.max_episode_length = 1000
         self.episode_length_buf = torch.zeros(self.num_envs, dtype=torch.long)
         self.metadata = {"render_fps": 50.0}
+        self.step_dt = 0.02  # a 5 ms physics step, four times per policy step
         self.closed = False
         self.reset_count = 0
         self.stepped_with = None
@@ -534,6 +543,13 @@ class TestMjlabVecEnv:
     """Test the mjlab adapter against a stubbed mjlab, since the real one needs an NVIDIA GPU."""
 
     task = "Mjlab-Velocity-Flat-Unitree-G1"
+
+    def test_control_rate_is_one_over_the_step_time(self):
+        """Test that the rate mjlab steps at is read off the task."""
+        with fake_mjlab():
+            env = MjlabVecEnv(self.task, num_envs=8, device="cpu")
+
+            assert env.control_rate_hz == pytest.approx(50.0)
 
     def test_reads_the_task_configuration(self):
         """Test that the numbers come from what mjlab built, not from the caller."""
@@ -778,6 +794,13 @@ class TestIsaacLabVecEnv:
             assert env.num_actions == 12
             assert env.max_episode_length == 1000
             assert env.device == torch.device("cpu")
+
+    def test_control_rate_is_one_over_the_step_time(self):
+        """Test that the rate Isaac Lab steps at is read off the task."""
+        with fake_isaaclab():
+            env = IsaacLabVecEnv(self.task, num_envs=8, device="cpu")
+
+            assert env.control_rate_hz == pytest.approx(50.0)
 
     def test_observation_spec_covers_every_group(self):
         """Test that the spec is derived from the task's observation groups."""
